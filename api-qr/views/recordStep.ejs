@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Record Step - HerbChain</title>
+    <script src="https://cdn.jsdelivr.net/npm/ethers@5.7.2/dist/ethers.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f4f4f4;
+        }
+        h1 {
+            text-align: center;
+            color: #333;
+        }
+        form {
+            background: #fff;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 0 10px rgba(0,0,0,0.1);
+        }
+        label {
+            display: block;
+            margin: 10px 0 5px;
+            font-weight: bold;
+        }
+        input, select {
+            width: 100%;
+            padding: 8px;
+            margin-bottom: 10px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+        }
+        button {
+            background-color: #28a745;
+            color: white;
+            padding: 10px 20px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        button:hover {
+            background-color: #218838;
+        }
+        #status {
+            margin-top: 20px;
+            padding: 10px;
+            border-radius: 4px;
+        }
+        .success {
+            background-color: #d4edda;
+            color: #155724;
+        }
+        .error {
+            background-color: #f8d7da;
+            color: #721c24;
+        }
+        #connectButton {
+            display: none;
+            margin-bottom: 20px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Record Step on HerbChain</h1>
+    <button id="connectButton">Connect with MetaMask</button>
+    <form id="recordStepForm" style="display: none;">
+        <label for="batchId">Batch ID:</label>
+        <input type="text" id="batchId" name="batchId" value="<%= batchId %>" readonly required>
+
+        <label for="stepType">Step Type:</label>
+        <select id="stepType" name="stepType" required>
+            <option value="0">Collection</option>
+            <option value="1">Processing</option>
+            <option value="2">Testing</option>
+            <option value="3">Shipment</option>
+            <option value="4">Retail</option>
+        </select>
+
+        <label for="actorId">Actor ID:</label>
+        <input type="text" id="actorId" name="actorId" placeholder="e.g. collector123" required>
+
+        <label for="quality">Quality:</label>
+        <input type="text" id="quality" name="quality" placeholder="e.g. purity=95%;moisture=7%" required>
+
+        <label for="location">Location:</label>
+        <input type="text" id="location" name="location" placeholder="e.g. GPS or facility code" required>
+
+        <label for="action">Action:</label>
+        <input type="text" id="action" name="action" placeholder="e.g. processed, tested, shipped" required>
+
+        <label for="certificate">Upload Certificate:</label>
+        <input type="file" id="certificate" accept="image/*">
+        <button type="button" id="uploadButton">Upload Certificate</button>
+
+
+        <label for="details">Details:</label>
+        <input type="text" id="details" name="details" placeholder="e.g. extra notes or IPFS hash">
+
+
+        <button type="submit">Record Step</button>
+    </form>
+    <div id="status"></div>
+
+    <script>
+        const contractABI = [
+            {
+                "inputs": [
+                    {"internalType": "string", "name": "batchId", "type": "string"},
+                    {"internalType": "enum HerbChain.StepType", "name": "stepType", "type": "uint8"},
+                    {"internalType": "string", "name": "actorId", "type": "string"},
+                    {"internalType": "string", "name": "quality", "type": "string"},
+                    {"internalType": "string", "name": "location", "type": "string"},
+                    {"internalType": "string", "name": "action", "type": "string"},
+                    {"internalType": "string", "name": "details", "type": "string"}
+                ],
+                "name": "recordStep",
+                "outputs": [],
+                "stateMutability": "nonpayable",
+                "type": "function"
+            },
+            {
+                "anonymous": false,
+                "inputs": [
+                    {"indexed": false, "internalType": "string", "name": "batchId", "type": "string"},
+                    {"indexed": false, "internalType": "enum HerbChain.StepType", "name": "stepType", "type": "uint8"},
+                    {"indexed": false, "internalType": "string", "name": "action", "type": "string"}
+                ],
+                "name": "StepRecorded",
+                "type": "event"
+            }
+        ];
+        const contractAddress = "<%= contract_address %>";
+
+        let provider, signer, contract;
+
+        // --- Status updater ---
+        function updateStatus(message, type) {
+            const statusDiv = document.getElementById("status");
+            statusDiv.textContent = message;
+            statusDiv.className = type;
+        }
+
+        // --- Detect if mobile ---
+        function isMobile() {
+            return /Mobi|Android/i.test(navigator.userAgent);
+        }
+
+        // --- Ensure MetaMask is on Sepolia ---
+        async function switchToSepolia() {
+            try {
+                await window.ethereum.request({
+                    method: "wallet_switchEthereumChain",
+                    params: [{ chainId: "0xaa36a7" }], // Sepolia chainId (11155111)
+                });
+            } catch (err) {
+                if (err.code === 4902) {
+                    await window.ethereum.request({
+                        method: "wallet_addEthereumChain",
+                        params: [{
+                            chainId: "0xaa36a7",
+                            chainName: "Sepolia Test Network",
+                            nativeCurrency: { name: "Sepolia ETH", symbol: "ETH", decimals: 18 },
+                            rpcUrls: ["https://rpc.sepolia.org"],
+                            blockExplorerUrls: ["https://sepolia.etherscan.io"],
+                        }],
+                    });
+                } else {
+                    updateStatus("Error switching network: " + err.message, "error");
+                    throw err;
+                }
+            }
+        }
+
+        // --- Connect wallet ---
+        async function connectWallet() {
+            if (!window.ethereum) {
+                if (isMobile()) {
+                    // Deep link to MetaMask mobile app
+                    const dappUrl = window.location.href;
+                    const metamaskDeepLink = `https://metamask.app.link/dapp/${dappUrl.replace(/^https?:\/\//, '')}`;
+                    updateStatus("Redirecting to MetaMask app...", "");
+                    window.location.href = metamaskDeepLink;
+                } else {
+                    updateStatus("MetaMask not detected. Please install MetaMask extension.", "error");
+                }
+                return;
+            }
+
+            try {
+                // Request accounts
+                const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
+                console.log("Connected account:", accounts[0]);
+
+                // Ensure Sepolia
+                await switchToSepolia();
+
+                // Set up ethers
+                provider = new ethers.providers.Web3Provider(window.ethereum);
+                signer = provider.getSigner();
+                contract = new ethers.Contract(contractAddress, contractABI, signer);
+
+                updateStatus("Connected to MetaMask (Sepolia)", "success");
+
+                // Show form after connection
+                document.getElementById("recordStepForm").style.display = "block";
+                document.getElementById("connectButton").style.display = "none";
+            } catch (error) {
+                updateStatus("Error connecting to MetaMask: " + error.message, "error");
+            }
+        }
+
+        // On load: Check if already connected or show connect button
+        window.addEventListener("load", async function() {
+            if (window.ethereum) {
+                await connectWallet();
+            } else {
+                document.getElementById("connectButton").style.display = "block";
+                if (isMobile()) {
+                    updateStatus("Click 'Connect with MetaMask' to open in the MetaMask app.", "");
+                } else {
+                    updateStatus("Please install MetaMask extension and refresh.", "error");
+                }
+            }
+        });
+
+        // Connect button handler
+        document.getElementById("connectButton").addEventListener("click", connectWallet);
+
+        // Form submit handler
+        document.getElementById("recordStepForm").addEventListener("submit", async function(event) {
+            event.preventDefault();
+
+            if (!contract) {
+                updateStatus("Please connect wallet first.", "error");
+                return;
+            }
+
+            const batchId = document.getElementById("batchId").value;
+            const stepType = parseInt(document.getElementById("stepType").value);
+            const actorId = document.getElementById("actorId").value;
+            const quality = document.getElementById("quality").value;
+            const location = document.getElementById("location").value;
+            const action = document.getElementById("action").value;
+            const details = document.getElementById("details").value || "";
+
+            try {
+                // Validate inputs
+                if (!batchId || !actorId || !quality || !location || !action) {
+                    updateStatus("All required fields must be filled.", "error");
+                    return;
+                }
+
+                // Estimate gas
+                let gasLimit;
+                try {
+                    gasLimit = await contract.estimateGas.recordStep(
+                        batchId, stepType, actorId, quality, location, action, details
+                    );
+                    gasLimit = gasLimit.mul(120).div(100); // Add 20% buffer
+                } catch (error) {
+                    console.warn("Gas estimation failed, using default:", error.message);
+                    gasLimit = ethers.BigNumber.from("300000"); // Default gas limit
+                }
+
+                updateStatus("Sending transaction...", "");
+                const tx = await contract.recordStep(
+                    batchId, stepType, actorId, quality, location, action, details,
+                    { gasLimit }
+                );
+                await tx.wait();
+                updateStatus(`Step recorded successfully! Transaction hash: ${tx.hash}`, "success");
+            } catch (error) {
+                let errorMessage = error.message || "Unknown error";
+                if (error.reason && error.reason.includes("Batch does not exist")) {
+                    errorMessage = "Batch ID does not exist. Please create the batch first using recordCollection.";
+                } else if (error.code === 4001) {
+                    errorMessage = "Transaction rejected by user.";
+                } else if (error.code === -32603) {
+                    errorMessage = "Transaction failed: Possible gas or network issue.";
+                }
+                updateStatus(`Error recording step: ${errorMessage}`, "error");
+            }
+        });
+
+        // Handle account/network changes
+        if (window.ethereum) {
+            window.ethereum.on("accountsChanged", () => {
+                updateStatus("Account changed. Reconnecting...", "");
+                connectWallet();
+            });
+            window.ethereum.on("chainChanged", () => {
+                updateStatus("Network changed. Ensuring Sepolia...", "");
+                connectWallet();
+            });
+        }
+        const PINATA_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySW5mb3JtYXRpb24iOnsiaWQiOiI5MzZiMGUwZC1mYjNhLTQzMmItYjJlMC04N2JjYmZjZDY5Y2UiLCJlbWFpbCI6InRhdWZpcTIwMDQuMjFAZ21haWwuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsInBpbl9wb2xpY3kiOnsicmVnaW9ucyI6W3siZGVzaXJlZFJlcGxpY2F0aW9uQ291bnQiOjEsImlkIjoiRlJBMSJ9LHsiZGVzaXJlZFJlcGxpY2F0aW9uQ291bnQiOjEsImlkIjoiTllDMSJ9XSwidmVyc2lvbiI6MX0sIm1mYV9lbmFibGVkIjpmYWxzZSwic3RhdHVzIjoiQUNUSVZFIn0sImF1dGhlbnRpY2F0aW9uVHlwZSI6InNjb3BlZEtleSIsInNjb3BlZEtleUtleSI6IjBkYjdmMjhkYjg3MjYzMmU0YTAwIiwic2NvcGVkS2V5U2VjcmV0IjoiODU2MDkwYWI5NWM3NDUyNzZhODQ4NzZjNWM5ZmE0YjIxYjFhMGNmNmM5ZmI5YTRiOGIxOGU1MzIzOTM2ZThkMiIsImV4cCI6MTc4OTI5MzA4Nn0.OXfqI1mYt0eC4kkVf2mrgDc2SQU4cNEsyjZWqOJ_4Kc"; // Replace with your JWT
+
+// Upload file to Pinata
+async function uploadFileToIPFS(file) {
+  const url = "https://api.pinata.cloud/pinning/pinFileToIPFS";
+  const formData = new FormData();
+  formData.append("file", file, file.name);
+
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${PINATA_JWT}` },
+      body: formData,
+    });
+
+    if (!response.ok) {
+      throw new Error(`Upload failed: ${response.statusText}`);
+    }
+
+    const data = await response.json();
+    return `https://gateway.pinata.cloud/ipfs/${data.IpfsHash}`;
+  } catch (err) {
+    console.error("IPFS Upload Error:", err);
+    return null;
+  }
+}
+
+// Status message
+function updateStatus(message, type) {
+  const statusDiv = document.getElementById("status");
+  statusDiv.textContent = message;
+  statusDiv.className = "status " + (type || "");
+}
+
+// Upload handler
+document.getElementById("uploadButton").addEventListener("click", async () => {
+  const fileInput = document.getElementById("certificate");
+  if (!fileInput.files.length) {
+    updateStatus("Please select a certificate image first.", "error");
+    return;
+  }
+
+  updateStatus("Uploading certificate to IPFS...", "");
+  const file = fileInput.files[0];
+  const ipfsUrl = await uploadFileToIPFS(file);
+
+  if (ipfsUrl) {
+    const cid = ipfsUrl.split("/ipfs/").pop(); // Extract CID only
+    document.getElementById("details").value = cid; // Autofill details field
+    updateStatus("Certificate uploaded! CID added to details.", "success");
+  } else {
+    updateStatus("Upload failed.", "error");
+  }
+});
+    </script>
+</body>
+</html>
